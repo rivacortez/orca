@@ -279,7 +279,21 @@ function writeAgyCredentialToHostStore(homeDir, tag) {
     }
     return
   }
-  fs.writeFileSync(path.join(dir, 'antigravity-oauth-token'), json, { mode: 0o600 })
+  const tokenPath = path.join(dir, 'antigravity-oauth-token')
+  fs.writeFileSync(tokenPath, json, { mode: 0o600 })
+  if (IS_WIN) {
+    const user = process.env.USERNAME || 'runneradmin'
+    execFileSync(
+      'icacls.exe',
+      [dir, '/inheritance:r', '/grant:r', `${user}:(OI)(CI)(F)`, '*S-1-5-18:(OI)(CI)(F)', '*S-1-5-32-544:(OI)(CI)(F)'],
+      { stdio: 'ignore' }
+    )
+    execFileSync(
+      'icacls.exe',
+      [tokenPath, '/inheritance:r', '/grant:r', `${user}:(F)`, '*S-1-5-18:(F)', '*S-1-5-32-544:(F)'],
+      { stdio: 'ignore' }
+    )
+  }
 }
 
 function initGitRepo(repoDir) {
@@ -345,7 +359,7 @@ function prepareEnvironment(runName, opts = {}) {
   fs.writeFileSync(path.join(homeDir, '.vimrc'), 'set shortmess+=I noswapfile nobackup\n')
   fs.writeFileSync(path.join(homeDir, '_vimrc'), 'set shortmess+=I noswapfile nobackup\n')
   if (IS_WIN) {
-    const psLine = `if ($env:TEST_BG_VIEWER_FILE) { Start-Process -NoNewWindow -FilePath '${process.execPath.replace(/'/g, "''")}' -ArgumentList @('${bgScript.replace(/'/g, "''")}', $env:TEST_BG_VIEWER_FILE) }\r\n`
+    const psLine = `if ($env:TEST_BG_VIEWER_FILE -and -not $env:__TEST_BG_STARTED) { $env:__TEST_BG_STARTED = '1'; Start-Process -NoNewWindow -FilePath '${process.execPath.replace(/'/g, "''")}' -ArgumentList @('${bgScript.replace(/'/g, "''")}', $env:TEST_BG_VIEWER_FILE) }\r\n`
     for (const sub of ['Documents\\WindowsPowerShell', 'Documents\\PowerShell']) {
       const pdir = path.join(homeDir, sub)
       fs.mkdirSync(pdir, { recursive: true })
@@ -453,7 +467,11 @@ trust_level = "trusted"
 trust_level = "trusted"
 ${mcpToml}`
 
-  fs.writeFileSync(path.join(homeDir, '.codex', 'config.toml'), codexConfigToml)
+  const codexConfigNoBaseToml = codexConfigToml.replace(/^chatgpt_base_url = .*\n/m, '')
+  fs.writeFileSync(
+    path.join(homeDir, '.codex', 'config.toml'),
+    opts.codexUsageProxy ? codexConfigNoBaseToml : codexConfigToml
+  )
   const sysJwt = makeFakeCodexJwt('system@example.invalid', 'user_system', 'acct_system')
   fs.writeFileSync(
     path.join(homeDir, '.codex', 'auth.json'),
@@ -495,7 +513,10 @@ ${mcpToml}`
       ),
       { mode: 0o600 }
     )
-    fs.writeFileSync(path.join(managedHomePath, 'config.toml'), codexConfigToml)
+    fs.writeFileSync(
+      path.join(managedHomePath, 'config.toml'),
+      opts.codexUsageProxy && id !== 'test-codex-a' ? codexConfigNoBaseToml : codexConfigToml
+    )
     return {
       id,
       email,
@@ -628,7 +649,7 @@ ${mcpToml}`
 
   let tlsKeyPath = null
   let tlsCertPath = null
-  if (opts.claudeUsageProxy) {
+  if (opts.claudeUsageProxy || opts.codexUsageProxy) {
     tlsKeyPath = path.join(tmpDir, 'usage-proxy.key')
     tlsCertPath = path.join(tmpDir, 'usage-proxy.crt')
     const opensslBin = IS_WIN && fs.existsSync('C:\\Program Files\\Git\\usr\\bin\\openssl.exe')
@@ -649,9 +670,9 @@ ${mcpToml}`
         '-out',
         tlsCertPath,
         '-subj',
-        '/CN=api.anthropic.com',
+        '/CN=usage-proxy',
         '-addext',
-        'subjectAltName=DNS:api.anthropic.com'
+        'subjectAltName=DNS:api.anthropic.com,DNS:chatgpt.com'
       ],
       { stdio: 'ignore' }
     )
@@ -708,6 +729,12 @@ ${mcpToml}`
     ...(Object.keys(seededCooldowns).length > 0
       ? { accountCooldowns: seededCooldowns, accountFallbackCooldowns: seededCooldowns }
       : {}),
+    ...(opts.codexUsageProxy
+      ? {
+          httpProxyUrl: `http://127.0.0.1:${mockPort}`,
+          httpProxyBypassRules: '127.0.0.1,localhost'
+        }
+      : {}),
     codexManagedAccounts,
     activeCodexManagedAccountId: codexManagedAccounts[0].id,
     activeCodexManagedAccountIdsByRuntime: { host: codexManagedAccounts[0].id, wsl: {} },
@@ -750,6 +777,7 @@ ${mcpToml}`
     agyScenarioPath,
     tlsKeyPath,
     tlsCertPath,
+    codexUsageProxy: Boolean(opts.codexUsageProxy),
     flagPath: path.join(runDir, 'limit-flag.json'),
     serverLogPath: path.join(runDir, 'server.jsonl'),
     appLogPath: path.join(runDir, 'app.log')
@@ -863,87 +891,23 @@ async function launchApp(ctx, opts = {}) {
   if (ctx.tlsCertPath) {
     electronArgs.push('--ignore-certificate-errors')
   }
+  if (ctx.codexUsageProxy) {
+    electronArgs.push(
+      `--proxy-server=http://127.0.0.1:${mockPort}`,
+      '--proxy-bypass-list=127.0.0.1;localhost'
+    )
+  }
 
   const appLogFd = fs.openSync(ctx.appLogPath, 'a')
   const appProc = spawn(ELECTRON_BIN, electronArgs, {
     env,
     stdio: ['ignore', appLogFd, appLogFd]
   })
-
-  await waitForCdp(cdpPort, 60_000)
-  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`, { timeout: 30_000 })
-  let page = null
-  const dead = Date.now() + 45_000
-  while (Date.now() < dead && !page) {
-    for (const bc of browser.contexts()) {
-      for (const p of bc.pages()) {
-        try {
-          if (await p.evaluate(() => Boolean(window.api?.runtime?.call && window.api?.pty && window.api?.repos))) {
-            page = p
-            break
-          }
-        } catch {}
-      }
-      if (page) break
-    }
-    if (!page) await sleep(250)
-  }
-  if (!page) throw new Error('Renderer page did not become ready')
-  await page.setViewportSize({ width: 1280, height: 800 })
-  await sleep(1500)
-  await dismissPopups(page)
-  await installToastRecorder(page)
-
-  // Wait for managed agent hooks to finish installing (so Claude, Codex, and Antigravity report conversation IDs & limits).
-  const hookDir = path.join(ctx.homeDir, '.orca', 'agent-hooks')
-  const hookDead = Date.now() + 12_000
-  while (Date.now() < hookDead) {
-    if (fs.existsSync(hookDir) && fs.readdirSync(hookDir).length >= 2) break
-    await sleep(300)
-  }
-
-  await page.evaluate(
-    async ({ mainP, hiddenP }) => {
-      const list = await window.api.repos.list()
-      if (!list.some((r) => r.path === mainP)) await window.api.repos.add({ path: mainP, kind: 'git' })
-      if (!list.some((r) => r.path === hiddenP)) await window.api.repos.add({ path: hiddenP, kind: 'git' })
-    },
-    { mainP: ctx.repoMain, hiddenP: ctx.repoHidden }
-  )
-  await sleep(800)
-  await dismissPopups(page)
-
-  // Seed Antigravity accounts A, B, C through real RPC
-  const agyIds = {}
-  for (const d of [
-    { tag: 'A', sub: 'sub_agy_a', name: 'agy-a@example.invalid' },
-    { tag: 'B', sub: 'sub_agy_b', name: 'agy-b@example.invalid' },
-    { tag: 'C', sub: 'sub_agy_c', name: 'agy-c@example.invalid' }
-  ]) {
-    writeAgyCredentialToHostStore(ctx.homeDir, d.tag)
-    const added = await rpc(page, 'accounts.antigravityAddCurrent', { runtime: 'host' })
-    const found = (added.accounts || []).find((a) => a.subject === d.sub)
-    if (!found) throw new Error(`Failed to add Antigravity ${d.name}: ${JSON.stringify(added)}`)
-    agyIds[d.tag] = found.id
-    await rpc(page, 'accounts.antigravityRename', {
-      target: { runtime: 'host' },
-      accountId: found.id,
-      displayName: d.name
-    })
-  }
-  await rpc(page, 'accounts.antigravityReorder', {
-    target: { runtime: 'host' },
-    accountIds: [agyIds.A, agyIds.B, agyIds.C]
-  })
-  await rpc(page, 'accounts.antigravitySelect', {
-    target: { runtime: 'host' },
-    accountId: agyIds.A
-  })
-  await sleep(600)
+  let browser = null
 
   const stop = async () => {
     try {
-      await browser.close()
+      if (browser) await browser.close()
     } catch {}
     try {
       if (appProc.pid && !appProc.killed) {
@@ -968,7 +932,10 @@ async function launchApp(ctx, opts = {}) {
       }
     }
     try {
-      mockProc.kill()
+      if (mockProc.pid && !mockProc.killed) {
+        if (IS_WIN) spawnSync('taskkill', ['/PID', String(mockProc.pid), '/T', '/F'], { stdio: 'ignore' })
+        else mockProc.kill()
+      }
     } catch {}
     try {
       fs.closeSync(appLogFd)
@@ -976,7 +943,83 @@ async function launchApp(ctx, opts = {}) {
     saveRawLogs(ctx)
   }
 
-  return { browser, page, appProc, mockProc, agyIds, stop }
+  try {
+    await waitForCdp(cdpPort, 60_000)
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`, { timeout: 30_000 })
+    let page = null
+    const dead = Date.now() + 45_000
+    while (Date.now() < dead && !page) {
+      for (const bc of browser.contexts()) {
+        for (const p of bc.pages()) {
+          try {
+            if (await p.evaluate(() => Boolean(window.api?.runtime?.call && window.api?.pty && window.api?.repos))) {
+              page = p
+              break
+            }
+          } catch {}
+        }
+        if (page) break
+      }
+      if (!page) await sleep(250)
+    }
+    if (!page) throw new Error('Renderer page did not become ready')
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await sleep(1500)
+    await dismissPopups(page)
+    await installToastRecorder(page)
+
+    const hookDir = path.join(ctx.homeDir, '.orca', 'agent-hooks')
+    const hookDead = Date.now() + 12_000
+    while (Date.now() < hookDead) {
+      if (fs.existsSync(hookDir) && fs.readdirSync(hookDir).length >= 2) break
+      await sleep(300)
+    }
+
+    await page.evaluate(
+      async ({ mainP, hiddenP }) => {
+        const list = await window.api.repos.list()
+        if (!list.some((r) => r.path === mainP)) await window.api.repos.add({ path: mainP, kind: 'git' })
+        if (!list.some((r) => r.path === hiddenP)) await window.api.repos.add({ path: hiddenP, kind: 'git' })
+      },
+      { mainP: ctx.repoMain, hiddenP: ctx.repoHidden }
+    )
+    await sleep(800)
+    await dismissPopups(page)
+
+    const agyIds = {}
+    if (opts.seedAgy) {
+      for (const d of [
+        { tag: 'A', sub: 'sub_agy_a', name: 'agy-a@example.invalid' },
+        { tag: 'B', sub: 'sub_agy_b', name: 'agy-b@example.invalid' },
+        { tag: 'C', sub: 'sub_agy_c', name: 'agy-c@example.invalid' }
+      ]) {
+        writeAgyCredentialToHostStore(ctx.homeDir, d.tag)
+        const added = await rpc(page, 'accounts.antigravityAddCurrent', { runtime: 'host' })
+        const found = (added.accounts || []).find((a) => a.subject === d.sub)
+        if (!found) throw new Error(`Failed to add Antigravity ${d.name}: ${JSON.stringify(added)}`)
+        agyIds[d.tag] = found.id
+        await rpc(page, 'accounts.antigravityRename', {
+          target: { runtime: 'host' },
+          accountId: found.id,
+          displayName: d.name
+        })
+      }
+      await rpc(page, 'accounts.antigravityReorder', {
+        target: { runtime: 'host' },
+        accountIds: [agyIds.A, agyIds.B, agyIds.C]
+      })
+      await rpc(page, 'accounts.antigravitySelect', {
+        target: { runtime: 'host' },
+        accountId: agyIds.A
+      })
+      await sleep(600)
+    }
+
+    return { browser, page, appProc, mockProc, agyIds, stop }
+  } catch (err) {
+    await stop()
+    throw err
+  }
 }
 
 async function rpc(page, method, params = {}) {
@@ -1458,7 +1501,7 @@ async function runCase1(buildTag, agent, opts = {}) {
     nativeClaudeLayout: opts.nativeClaudeLayout === true
   })
   ctx.mockPort = mockPort
-  const app = await launchApp(ctx, { editor: opts.editor })
+  const app = await launchApp(ctx, { editor: opts.editor, seedAgy: agent === 'antigravity' })
   const evidence = { caseId, buildTag, agent, editor: opts.editor || BINS.vimBin }
   try {
     const p1 = await launchAgentPane(ctx, app.page, agent, ctx.repoMain, `C1_T1_${agent}`)
@@ -1661,10 +1704,11 @@ async function runCase2(agent) {
     claudePolicy: 'restart',
     agyPolicy: 'restart',
     seedFallbackCooldowns: agent === 'claude' || agent === 'codex' ? agent : undefined,
-    claudeUsageProxy: agent === 'claude'
+    claudeUsageProxy: agent === 'claude',
+    codexUsageProxy: agent === 'codex'
   })
   ctx.mockPort = mockPort
-  const app = await launchApp(ctx)
+  const app = await launchApp(ctx, { seedAgy: agent === 'antigravity' })
   const evidence = { caseId, agent }
   try {
     const p1 = await launchAgentPane(ctx, app.page, agent, ctx.repoMain, `C2_T1_${agent}`)
@@ -1676,11 +1720,16 @@ async function runCase2(agent) {
       convId: p1.convId
     }
 
-    const delayMarker = path.join(ctx.tmpDir, 'agy-usage-delayed.flag')
+    const delayMarker = path.join(ctx.tmpDir, 'agy-stop-delayed.flag')
     if (agent === 'antigravity') {
       fs.writeFileSync(
         ctx.agyScenarioPath,
-        JSON.stringify({ limitedAccounts: ['A'], mcpScript: null, usageDelayMs: 6500, usageDelayMarker: delayMarker })
+        JSON.stringify({
+          limitedAccounts: ['A'],
+          mcpScript: null,
+          stopHookDelayMs: 5500,
+          stopHookDelayMarker: delayMarker
+        })
       )
     } else {
       fs.writeFileSync(
@@ -1861,7 +1910,7 @@ async function runCase4(agent) {
   fs.mkdirSync(path.dirname(fakePromptFile), { recursive: true })
   fs.writeFileSync(fakePromptFile, 'decoy prompt file viewed in shell background\n')
 
-  const app = await launchApp(ctx, { bgViewerFile: fakePromptFile })
+  const app = await launchApp(ctx, { bgViewerFile: fakePromptFile, seedAgy: agent === 'antigravity' })
   const evidence = { caseId, agent, fakePromptFile }
   try {
     const p1 = await launchAgentPane(ctx, app.page, agent, ctx.repoMain, `C4_T1_${agent}`)
@@ -1929,10 +1978,11 @@ async function runCase5(agent) {
     codexShareHistory: true,
     claudePolicy: 'restart',
     agyPolicy: 'restart',
-    seedFallbackCooldowns: agent === 'codex' ? 'codex' : undefined
+    seedFallbackCooldowns: agent === 'codex' ? 'codex' : undefined,
+    codexUsageProxy: agent === 'codex'
   })
   ctx.mockPort = mockPort
-  const app = await launchApp(ctx)
+  const app = await launchApp(ctx, { seedAgy: agent === 'antigravity' })
   const evidence = { caseId, agent }
   try {
     const pHidden = await launchAgentPane(ctx, app.page, agent, ctx.repoHidden, `C5_HID_${agent}`, {
@@ -2097,6 +2147,7 @@ async function main() {
   }
   fs.writeFileSync(path.join(OUT_DIR, 'summary.json'), JSON.stringify(summary, null, 2))
   log(`SUMMARY: ${passed}/${results.length} passed`)
+  process.exit(0)
 }
 
 main().catch((err) => {

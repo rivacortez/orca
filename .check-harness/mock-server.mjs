@@ -608,14 +608,55 @@ server.on('connect', (req, clientSocket, head) => {
     }
     const account = identifyAccount({ headers: hdrs })
     const flags = readFlags()
-    const shouldLimit = flags.claude.includes(account)
+    const isCodex = urlPath.includes('/wham/usage') || urlPath.includes('/accounts/check') || String(req.url || '').includes('chatgpt.com')
+    const provider = isCodex ? 'codex' : 'claude'
+    const shouldLimit = isCodex ? flags.codex.includes(account) : flags.claude.includes(account)
     const usageResetAt = shouldLimit ? BASE_RESET_AT : BASE_RESET_AT + 18000
     const sendReply = () => {
-      logEntry({ provider: 'claude', method: 'GET', url: urlPath, account, status: 200, limited: shouldLimit, viaConnect: true })
-      const payload = JSON.stringify({
-        five_hour: { utilization: shouldLimit ? 100 : 5, resets_at: new Date(usageResetAt * 1000).toISOString() },
-        seven_day: { utilization: 5, resets_at: new Date((usageResetAt + 86400) * 1000).toISOString() }
-      })
+      logEntry({ provider, method: 'GET', url: urlPath, account, status: 200, limited: shouldLimit, viaConnect: true })
+      let payload
+      if (isCodex && urlPath.includes('/accounts/check')) {
+        const acctId = hdrs['chatgpt-account-id'] || (account === 'C' ? 'acct_c' : account === 'B' ? 'acct_b' : 'acct_a')
+        const entry = {
+          account_id: acctId,
+          id: acctId,
+          name: null,
+          structure: 'personal',
+          plan_type: 'plus',
+          is_deactivated: false,
+          can_access_with_session: true,
+          is_fedramp_compliant_workspace: false,
+          workspace_backend_origin: 'https://chatgpt.com'
+        }
+        payload = JSON.stringify({
+          accounts: { [acctId]: { ...entry, account: entry, features: [], entitlement: {} } },
+          workspace_backend_origin: 'https://chatgpt.com',
+          account_ordering: [acctId]
+        })
+      } else if (isCodex) {
+        payload = JSON.stringify({
+          plan_type: 'plus',
+          rate_limit: {
+            primary_window: {
+              used_percent: shouldLimit ? 100 : 5,
+              limit_window_seconds: 18000,
+              reset_at: usageResetAt,
+              reset_after_seconds: Math.max(1, usageResetAt - Math.floor(Date.now() / 1000))
+            },
+            secondary_window: {
+              used_percent: 5,
+              limit_window_seconds: 604800,
+              reset_at: usageResetAt + 86400,
+              reset_after_seconds: 86400
+            }
+          }
+        })
+      } else {
+        payload = JSON.stringify({
+          five_hour: { utilization: shouldLimit ? 100 : 5, resets_at: new Date(usageResetAt * 1000).toISOString() },
+          seven_day: { utilization: 5, resets_at: new Date((usageResetAt + 86400) * 1000).toISOString() }
+        })
+      }
       const httpResp =
         `HTTP/1.1 200 OK\r\n` +
         `Content-Type: application/json\r\n` +
@@ -626,9 +667,10 @@ server.on('connect', (req, clientSocket, head) => {
         tlsSock.end(httpResp)
       } catch {}
     }
-    if (flags.usageDelayMs > 0 && sawLimit429.claude && !delayedUsageOnce.claude && !shouldLimit) {
-      delayedUsageOnce.claude = true
-      logEntry({ provider: 'claude', event: 'usage_delay_start', account, delayMs: flags.usageDelayMs, viaConnect: true })
+    const isUsageEndpoint = urlPath.includes('/api/oauth/usage') || urlPath.includes('/wham/usage')
+    if (isUsageEndpoint && flags.usageDelayMs > 0 && sawLimit429[provider] && !delayedUsageOnce[provider] && !shouldLimit) {
+      delayedUsageOnce[provider] = true
+      logEntry({ provider, event: 'usage_delay_start', account, delayMs: flags.usageDelayMs, viaConnect: true })
       setTimeout(sendReply, Math.min(flags.usageDelayMs, 15_000))
       return
     }

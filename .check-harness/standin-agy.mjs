@@ -106,14 +106,6 @@ if (argv.includes('--version') || argv.includes('-v')) {
 if (argv.includes('usage')) {
   const acct = readAccount()
   const sc = readScenario()
-  const delayMs = Number(sc.usageDelayMs || 0)
-  const delayMarker = sc.usageDelayMarker
-  if (delayMs > 0 && delayMarker && !fs.existsSync(delayMarker)) {
-    try {
-      fs.writeFileSync(delayMarker, String(Date.now()))
-    } catch {}
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(delayMs, 15_000))
-  }
   const limited = Array.isArray(sc.limitedAccounts) && sc.limitedAccounts.includes(acct.tag)
   const rem = limited ? 0 : 0.9
   const resetIso = new Date(Date.now() + 4 * 3600_000).toISOString()
@@ -290,16 +282,29 @@ function runTurn(rawText) {
     if (hitLimit) {
       const notice = `You have exhausted your capacity on this model (${currentModel}). Your quota will reset after 3h59m50s.`
       process.stdout.write(`\r\n${notice}\r\n`)
-      logEvent('tui/quota_refusal', { conversationId, model: currentModel })
-      invokeOrcaHook('Stop', {
-        conversationId,
-        model: currentModel,
-        transcriptPath,
-        fullyIdle: true,
-        terminationReason: 'ERROR',
-        error: notice
-      })
       drawComposer('')
+      logEvent('tui/quota_refusal', { conversationId, model: currentModel })
+      const fireStop = () => {
+        invokeOrcaHook('Stop', {
+          conversationId,
+          model: currentModel,
+          transcriptPath,
+          fullyIdle: true,
+          terminationReason: 'ERROR',
+          error: notice
+        })
+      }
+      const delayMs = Number(sc.stopHookDelayMs || 0)
+      const delayMarker = sc.stopHookDelayMarker
+      if (delayMs > 0 && delayMarker && !fs.existsSync(delayMarker)) {
+        try {
+          fs.writeFileSync(delayMarker, String(Date.now()))
+        } catch {}
+        logEvent('tui/stop_hook_delayed', { conversationId, delayMs })
+        setTimeout(fireStop, Math.min(delayMs, 15_000))
+      } else {
+        fireStop()
+      }
       return
     }
     const reply = `Antigravity reply on Account ${acct.tag} (${conversationId}).`
