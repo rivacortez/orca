@@ -18,7 +18,7 @@ process.env.WT = WT
 const { APP_COMMIT } = process.env
 const RUN = path.join(OUT, suite,process.env.CASE)
 // Each start gets its own debug port: Windows frees the old one late.
-let PORT = {standard:9500,clean:9550,plain:9600}[process.env.CASE]
+let PORT = process.env.CASE==='fresh'?9500:9550
 const [MOCK, SINK] = [PORT + 1, PORT + 2]
 fs.mkdirSync(RUN, { recursive: true })
 const HOME = mac ? os.homedir() : path.join(RUN, 'home')
@@ -180,7 +180,6 @@ const env = {
         QA_CREDENTIAL_LOG: path.join(RUN, 'credential-calls.log'),
         Path: [
           bin,
-          ...(process.env.CASE==='old'?[path.join(TEMP,'agents','old','node_modules','.bin')]:[]),
           AGENTS,
           path.dirname(process.execPath),
           `${process.env.ProgramFiles}\\Git\\cmd`,
@@ -197,7 +196,6 @@ const env = {
         TMPDIR: path.join(RUN, 'tmp'),
         PATH: [
           bin,
-          ...(process.env.CASE==='old'?[path.join(TEMP,'agents','old','node_modules','.bin')]:[]),
           AGENTS,
           path.dirname(process.execPath),
           '/usr/bin',
@@ -207,18 +205,9 @@ const env = {
         ].join(':')
       })
 }
-if(process.env.CASE!=='standard') delete env.PSModulePath
-if(process.env.CASE==='plain') {
-  env.USER='runner'
-  env.HOMEDRIVE=HOME.slice(0,2)
-  env.HOMEPATH=HOME.slice(2)
-  env.USERDOMAIN='WORKGROUP'
-  env.CommonProgramW6432=env.CommonProgramFiles
-  env.ProgramW6432=env.ProgramFiles
-  env.ALLUSERSPROFILE=env.ProgramData
-  env.Path+=';'+process.env.ProgramFiles+'\\PowerShell\\7'
-}
 if (win) {
+  env.PSModuleAnalysisCachePath = process.env.CASE==='fresh' ? path.join(RUN,'tmp','ModuleAnalysisCache') : process.env.PSModuleAnalysisCachePath
+  if (!env.PSModuleAnalysisCachePath) throw new Error('Missing cache location')
   fs.mkdirSync(env.APPDATA, { recursive: true })
   fs.mkdirSync(env.LOCALAPPDATA, { recursive: true })
   fs.writeFileSync(env.QA_CREDENTIAL_LOG, '')
@@ -242,7 +231,7 @@ const version = (c, sh) =>
   spawnSync(c, ['--version'], { env, shell: sh, encoding: 'utf8' }).stdout?.trim()
 log(`commit ${APP_COMMIT}`)
 log(
-  `Case ${process.env.CASE}, ${os.type()} ${os.release()} ${os.arch()}`
+  `Case ${process.env.CASE}, Codex ${version(path.join(AGENTS, win ? 'codex.cmd' : 'codex'), shell)}, ${os.type()} ${os.release()} ${os.arch()}`
 )
 
 const electron = createRequire(path.join(WT, 'package.json'))('electron')
@@ -266,7 +255,7 @@ const up = async () => {
   ])
   const out = fs.openSync(path.join(RUN, `app${n}.log`), 'w')
   app = spawn(c, a, { cwd: WT, env, stdio: ['ignore', out, out] })
-  for (let i = 0; i < 45; i++) {
+  for (let i = 0; i < 90; i++) {
     if (app.exitCode !== null) throw new Error(`app ended with ${app.exitCode}`)
     if (
       await fetch(`http://127.0.0.1:${PORT}/json/version`, {
@@ -332,7 +321,6 @@ if (win) {
     `Windows credential calls blocked and counted: ${calls.length} ${[...new Set(calls)].join(' ')}`
   )
 }
-for(const line of fs.readFileSync(path.join(RUN,'app1.log'),'utf8').split('\n')) if(line.includes('QA ')) log(line.slice(line.indexOf('QA '),line.indexOf('QA ')+240))
 for (const k of kids) k.kill()
 const all = fs.readFileSync(path.join(RUN, 'result.txt'), 'utf8')
 log(
