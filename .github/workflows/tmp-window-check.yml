@@ -28,9 +28,20 @@ jobs:
           restore-xterm-build: 'true'
           native-runtime: electron
           persist-native-cache: 'false'
+      - name: Record refusal codes
+        run: |
+          cd src/main/runtime
+          sed -i '/const failure = row.mainAgent?.failure/a\  console.warn("QA failure",failure?.error)' terminal/recovery/terminal-usage-limit-detect.ts
+          sed -i '/if (!moveResult.moved) {/a\    console.warn("QA move",moveResult.reason,hold)' terminal/recovery/terminal-usage-limit-onward.ts
+          sed -i '/const { reason: _telemetry/i\  console.warn("QA join",outcome.outcome,outcome.reason)' terminal/recovery/terminal-usage-limit-join.ts
+          sed -i '/const named = recognizeAgentProcess/a\  console.warn("QA cached",name,named)' session-lifecycle/projection/agent-pane-foreground-read.ts
+          sed -i '/const fresh = (await controller.confirm/a\  console.warn("QA fresh",fresh)' session-lifecycle/projection/agent-pane-foreground-read.ts
+          sed -i '/const typed = agentDraft/a\  console.warn("QA composer",JSON.stringify([agent,typed,context?.beforeCursor,context?.afterCursor,context?.afterCursorPlaceholderStyle,context?.rawAfterCursor,context?.cursorHidden,detectTerminalComposerDraft(context)?.text]))' terminal/input/agent-composer-unsent-text.ts
+          sed -i '/const refuse = (reason: Refusal)/a\        console.warn("QA refusal",reason)' session-lifecycle/projection/automatic-pane-move.ts
       - if: env.BUILD_RUN == ''
         run: pnpm run build:cli && pnpm run build:electron-vite
       - run: npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/agents" @anthropic-ai/claude-code@2.1.354 @openai/codex@0.177.3
+      - run: npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/agents/old" @openai/codex@0.172.0
       - name: Build hook
         if: runner.os == 'Windows'
         run: |
@@ -48,4 +59,8 @@ jobs:
           $programs += "$PWD\node_modules\electron\dist\resources\bin\orca-agent-hook.exe"
           foreach ($p in $programs) { New-NetFirewallRule -DisplayName "app check" -Direction Outbound -Action Block -Program $p -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','2000::/3' | Out-Null }
           "$($programs.Count) programs may only reach this machine"
-      - run: node "$RUNNER_TEMP/app-check/cross.mjs" limits
+      - run: |
+          for CASE in standard cmd old; do
+            export CASE
+            node "$RUNNER_TEMP/app-check/cross.mjs" limits || echo "case held"
+          done

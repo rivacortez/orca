@@ -64,7 +64,7 @@ const terminalFacts = async (a) => {
   const h = await paneHandle(t)
   const l = await rpc('terminal.list', {})
   const row = (l.terminals ?? l.items ?? []).find((x) => x.handle === h)
-  log(a, 'terminal', { asked: t.handle, now: h }, row ?? 'no row')
+  log(a,'replaced',t.handle!==h)
   log(
     a,
     'screen',
@@ -75,7 +75,7 @@ const terminalFacts = async (a) => {
   )
 }
 await run({async probe(){
- await settings({agentDefaultSurface:'chat',nativeChatProviders:{codex:true,claude:true,antigravity:false}})
+ await settings({terminalWindowsShell:process.env.CASE==="cmd"?"cmd.exe":"powershell.exe",agentDefaultSurface:'chat',nativeChatProviders:{codex:true,claude:true,antigravity:false}})
  await addRepo()
  await readUsage()
  const t=await launch('codex','terminal','Hello codex terminal')
@@ -88,13 +88,13 @@ await run({async probe(){
  await type(await paneHandle(t),'Terminal one')
  await waitServer(e=>e.status===429&&e.provider==='codex'&&e.lastUser.includes('Terminal one'),m,45000,'limit')
  log('429')
- for(const ms of [2500,12000,50000]){
+ for(const ms of [2500,13000]){
   await sleep(ms)
   await terminalFacts('codex')
   log('selected',await active('codex'),'B requests',conts(m,'codex','B').length)
   for(const name of fs.readdirSync(RUN,{recursive:true}).filter(n=>/rollout-.*jsonl$/.test(n))){
    const events=fs.readFileSync(RUN+'/'+name,'utf8').trim().split('\n').map(l=>{try{return JSON.parse(l)}catch{return {}}}).filter(e=>e.type==='event_msg')
-   log('events',events.map(e=>[e.timestamp,e.payload.type,e.payload.error?.codex_error_info]))
+   log('events',events.slice(-2).map(e=>[e.timestamp,e.payload.type,e.payload.error?.codex_error_info]))
   }
   if(conts(m,'codex','B').length) break
  }

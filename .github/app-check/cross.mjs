@@ -16,7 +16,7 @@ const OUT = process.env.OUT ?? path.join(TEMP, 'out')
 const AGENTS = process.env.AGENTS ?? path.join(TEMP, 'agents', 'node_modules', '.bin')
 process.env.WT = WT
 const { APP_COMMIT } = process.env
-const RUN = path.join(OUT, suite)
+const RUN = path.join(OUT, suite,process.env.CASE)
 // Each start gets its own debug port: Windows frees the old one late.
 let PORT = suite === 'limits' ? 9500 : 9520
 const [MOCK, SINK] = [PORT + 1, PORT + 2]
@@ -66,7 +66,7 @@ if (win) {
     .readdirSync(pkgs, { recursive: true })
     .map((x) => path.join(pkgs, String(x)))
     .find((x) => /claude\.exe$/i.test(x) && fs.statSync(x).size > 20e6)
-  fs.copyFileSync(exe, path.join(bin, 'claude.exe'))
+  
 }
 
 // A disposable keychain holds the invented Claude logins; prompts are counted by window owner.
@@ -180,6 +180,7 @@ const env = {
         QA_CREDENTIAL_LOG: path.join(RUN, 'credential-calls.log'),
         Path: [
           bin,
+          ...(process.env.CASE==='old'?[path.join(TEMP,'agents','old','node_modules','.bin')]:[]),
           AGENTS,
           path.dirname(process.execPath),
           `${process.env.ProgramFiles}\\Git\\cmd`,
@@ -196,6 +197,7 @@ const env = {
         TMPDIR: path.join(RUN, 'tmp'),
         PATH: [
           bin,
+          ...(process.env.CASE==='old'?[path.join(TEMP,'agents','old','node_modules','.bin')]:[]),
           AGENTS,
           path.dirname(process.execPath),
           '/usr/bin',
@@ -229,7 +231,7 @@ const version = (c, sh) =>
   spawnSync(c, ['--version'], { env, shell: sh, encoding: 'utf8' }).stdout?.trim()
 log(`commit ${APP_COMMIT}`)
 log(
-  `Claude ${version(claude)}, Codex ${version(path.join(AGENTS, win ? 'codex.cmd' : 'codex'), shell)}, ${os.type()} ${os.release()} ${os.arch()}`
+  `Case ${process.env.CASE}, ${os.type()} ${os.release()} ${os.arch()}`
 )
 
 const electron = createRequire(path.join(WT, 'package.json'))('electron')
@@ -319,6 +321,7 @@ if (win) {
     `Windows credential calls blocked and counted: ${calls.length} ${[...new Set(calls)].join(' ')}`
   )
 }
+for(const line of fs.readFileSync(path.join(RUN,'app1.log'),'utf8').split('\n')) if(line.includes('QA ')) log(line.slice(line.indexOf('QA '),line.indexOf('QA ')+240))
 for (const k of kids) k.kill()
 const all = fs.readFileSync(path.join(RUN, 'result.txt'), 'utf8')
 log(
