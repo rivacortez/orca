@@ -16,6 +16,7 @@ jobs:
   check:
     runs-on: windows-2025
     timeout-minutes: 30
+    steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -25,4 +26,5 @@ jobs:
       - shell: pwsh
         run: |
           foreach ($p in @((Get-Command node).Source,"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe")) { New-NetFirewallRule -DisplayName "check" -Direction Outbound -Action Block -Program $p -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','2000::/3' | Out-Null }
-      - run: node .github/app-check/observe.mjs
+      - run: |
+          sed 's/(n: number): string/(n)/' src/main/codex/history/shared-store/codex-thread-lock-probe-scripts.ts > .github/app-check/probe.mjs && node .github/app-check/observe.mjs

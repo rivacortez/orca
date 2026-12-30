@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import {once} from 'node:events'
-import {POWERSHELL_PROBE} from '../../src/main/codex/history/shared-store/codex-thread-lock-probe-scripts.ts'
+import {POWERSHELL_PROBE} from './probe.mjs'
 const dir=fs.mkdtempSync(path.join(process.env.RUNNER_TEMP,'probe-'))
 const ps=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
 const env={...process.env,ORCA_CODEX_THREAD_LOCKS:dir,ORCA_CODEX_HOLD:'check',ORCA_CODEX_THREAD_IDS:'',ORCA_CODEX_SWEEP_IDS:'11111111-1111-1111-1111-111111111111'}
