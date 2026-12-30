@@ -18,7 +18,7 @@ process.env.WT = WT
 const { APP_COMMIT } = process.env
 const RUN = path.join(OUT, suite,process.env.CASE)
 // Each start gets its own debug port: Windows frees the old one late.
-let PORT = {old:9500,cmd:9550,standard:9600}[process.env.CASE]
+let PORT = {standard:9500,clean:9550,plain:9600}[process.env.CASE]
 const [MOCK, SINK] = [PORT + 1, PORT + 2]
 fs.mkdirSync(RUN, { recursive: true })
 const HOME = mac ? os.homedir() : path.join(RUN, 'home')
@@ -206,6 +206,17 @@ const env = {
           '/sbin'
         ].join(':')
       })
+}
+if(process.env.CASE!=='standard') delete env.PSModulePath
+if(process.env.CASE==='plain') {
+  env.USER='runner'
+  env.HOMEDRIVE=HOME.slice(0,2)
+  env.HOMEPATH=HOME.slice(2)
+  env.USERDOMAIN='WORKGROUP'
+  env.CommonProgramW6432=env.CommonProgramFiles
+  env.ProgramW6432=env.ProgramFiles
+  env.ALLUSERSPROFILE=env.ProgramData
+  env.Path+=';'+process.env.ProgramFiles+'\\PowerShell\\7'
 }
 if (win) {
   fs.mkdirSync(env.APPDATA, { recursive: true })

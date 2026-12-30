@@ -51,10 +51,13 @@ jobs:
           sed -i '/const stop = await stopAgentPaneWithOptionalCodexAccountPrep/i\        console.warn("QA preparing")
           /releaseRestart = stop.release/a\        console.warn("QA stopped",stop.ok,stop.stopped,stop.refusal)
           ' runtime/session-lifecycle/in-place-pane-restarts.ts
+          sed -i '113i\    console.warn("QA spawn-error",error?.code,error?.name)
+          /child.stderr.resume()/i\  child.stderr.on("data", b=>console.warn("QA probe-stderr",b.toString().replaceAll(/\\s+/g," ").slice(0,165)))\n  child.on("close", c=>console.warn("QA exit",c,spec.env?.ORCA_CODEX_HOLD))\n  child.on("error", e=>console.warn("QA child-error",e.code))
+          /const text = String(line.value).trim()/a\      console.warn("QA stdout",text.slice(0,60))
+          ' codex/history/shared-store/codex-thread-writer-locks.ts
       - if: env.BUILD_RUN == ''
         run: pnpm run build:cli && pnpm run build:electron-vite
       - run: npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/agents" @anthropic-ai/claude-code@2.1.354 @openai/codex@0.177.3
-      - run: npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/agents/old" @openai/codex@0.172.0
       - name: Build hook
         if: runner.os == 'Windows'
         run: |
@@ -73,7 +76,7 @@ jobs:
           foreach ($p in $programs) { New-NetFirewallRule -DisplayName "app check" -Direction Outbound -Action Block -Program $p -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','2000::/3' | Out-Null }
           "$($programs.Count) programs may only reach this machine"
       - run: |
-          for CASE in old cmd standard; do
+          for CASE in standard clean plain; do
             export CASE
             node "$RUNNER_TEMP/app-check/cross.mjs" limits || echo "case held"
           done
