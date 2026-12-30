@@ -90,23 +90,33 @@ const env = {
 
 for(const d of [env.APPDATA,env.LOCALAPPDATA,env.TEMP])fs.mkdirSync(d,{recursive:true})
 const locks={ORCA_CODEX_THREAD_LOCKS:dir,ORCA_CODEX_HOLD:'check',ORCA_CODEX_THREAD_IDS:'',ORCA_CODEX_SWEEP_IDS:'11111111-1111-1111-1111-111111111111'}
-for(const mode of ['exact','noProxy','fullHome','fullTemp','fullEnv','stock']){
- const sample={...env,...locks}
- if(mode==='noProxy'){delete sample.HTTPS_PROXY;delete sample.HTTP_PROXY}
- if(mode==='fullHome')for(const k of ['HOME','USERPROFILE','APPDATA','LOCALAPPDATA'])sample[k]=process.env[k]
- if(mode==='fullTemp')for(const k of ['TEMP','TMP'])sample[k]=process.env[k]
- if(mode==='fullEnv')Object.assign(sample,{...process.env,...env})
- if(mode==='stock')Object.assign(sample,process.env)
- const args=['-Command',POWERSHELL_PROBE]
+
+const pool=Object.keys(process.env).filter(k=>!Object.hasOwn(env,k)&&!/(SECRET|KEY|TOKEN|AUTH|PASSWORD|CRED|URL|ENDPOINT|^GITHUB_|^ACTIONS_|^RUNNER_)/i.test(k))
+const run=async(keys,mode,timeout=4200)=>{
+ const sample={...Object.fromEntries(keys.map(k=>[k,process.env[k]])),...env,...locks}
  const start=Date.now()
- const proc=spawn(ps,['-NoLogo','-NoProfile','-NonInteractive',...args],{env:sample,stdio:'pipe',windowsHide:true})
- const timer=setTimeout(()=>proc.kill(),15500)
- proc.stderr.on('data',b=>console.log(mode,'error',String(b).slice(0,140)))
- proc.stdout.on('data',b=>{console.log(mode,'answer',Date.now()-start,String(b).trim()); if(String(b).includes('ready'))proc.stdin.end('done\n')})
- proc.stdin.on('error',()=>{})
- if(mode==='end')proc.stdin.end()
- if(mode==='open-end')setTimeout(()=>proc.stdin.end(),3000).unref()
+ const proc=spawn(ps,['-NoLogo','-NoProfile','-NonInteractive','-Command',POWERSHELL_PROBE],{env:sample,stdio:'pipe',windowsHide:true})
+ const timer=setTimeout(()=>proc.kill(),timeout)
+ let answer=''
+ proc.stdout.on('data',b=>{answer+=String(b).trim()})
+ proc.stderr.resume()
  const [code,signal]=await once(proc,'close')
  clearTimeout(timer)
- console.log(mode,'exit',code,signal,Date.now()-start)
+ console.log('QA',mode,keys.length,code,signal,Date.now()-start,answer.slice(0,15))
+ return answer==='idle'
+}
+const full=await run(pool,'control',10000)
+await run([],'isolated')
+if(full){
+ let keys=pool
+ for(let span=Math.ceil(keys.length/2);span>=1;span=span===1?0:Math.ceil(span/2)){
+   for(let i=0;i<keys.length;){
+     const less=keys.filter((_,j)=>j<i||j>=i+span)
+     if(await run(less,'reduce'))keys=less
+     else i+=span
+   }
+ }
+ console.log('QA necessary',keys.filter(k=>/^[a-z0-9_()]+$/i.test(k)).slice(0,6))
+ await run(keys,'recheck')
+ await run([],'isolated')
 }
