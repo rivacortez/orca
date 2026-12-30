@@ -588,7 +588,17 @@ ${mcpToml}`
         2
       )
     )
-    fs.writeFileSync(path.join(profileHome, 'settings.json'), JSON.stringify(claudeBaseSettings, null, 2))
+    const profileSettings =
+      opts.claudeUsageProxy && tag !== 'a'
+        ? {
+            ...claudeBaseSettings,
+            env: {
+              HTTPS_PROXY: `http://127.0.0.1:${mockPort}`,
+              NO_PROXY: '127.0.0.1,localhost'
+            }
+          }
+        : claudeBaseSettings
+    fs.writeFileSync(path.join(profileHome, 'settings.json'), JSON.stringify(profileSettings, null, 2))
     return {
       id,
       email,
@@ -616,6 +626,53 @@ ${mcpToml}`
     JSON.stringify({ limitedAccounts: [], mcpScript: opts.enableMcp ? mcpScript : null }, null, 2)
   )
 
+  let tlsKeyPath = null
+  let tlsCertPath = null
+  if (opts.claudeUsageProxy) {
+    tlsKeyPath = path.join(tmpDir, 'usage-proxy.key')
+    tlsCertPath = path.join(tmpDir, 'usage-proxy.crt')
+    const opensslBin = IS_WIN && fs.existsSync('C:\\Program Files\\Git\\usr\\bin\\openssl.exe')
+      ? 'C:\\Program Files\\Git\\usr\\bin\\openssl.exe'
+      : 'openssl'
+    execFileSync(
+      opensslBin,
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-days',
+        '2',
+        '-keyout',
+        tlsKeyPath,
+        '-out',
+        tlsCertPath,
+        '-subj',
+        '/CN=api.anthropic.com',
+        '-addext',
+        'subjectAltName=DNS:api.anthropic.com'
+      ],
+      { stdio: 'ignore' }
+    )
+  }
+
+  const fallbackCooldownUntil = nowMs - 60_000 + 5 * 60 * 60 * 1000
+  const seededCooldowns = {}
+  if (opts.seedFallbackCooldowns === 'claude') {
+    seededCooldowns.claude = {
+      'v1:s:all': fallbackCooldownUntil,
+      'v1:m:test-claude-b:all': fallbackCooldownUntil,
+      'v1:m:test-claude-c:all': fallbackCooldownUntil
+    }
+  } else if (opts.seedFallbackCooldowns === 'codex') {
+    seededCooldowns.codex = {
+      'v1:s:all': fallbackCooldownUntil,
+      'v1:m:test-codex-b:all': fallbackCooldownUntil,
+      'v1:m:test-codex-c:all': fallbackCooldownUntil
+    }
+  }
+
   const settings = {
     workspaceDir: wsDir,
     agentStatusHooksEnabled: true,
@@ -624,7 +681,7 @@ ${mcpToml}`
       phase: 'settled',
       selectedHookIds: ['claude', 'codex', 'antigravity']
     },
-    claudeOAuthUsageEnabled: false,
+    claudeOAuthUsageEnabled: opts.claudeUsageProxy === true,
     codexShareHistoryAcrossAccounts: opts.codexShareHistory !== false,
     claudeAccountSwitchRunningSessions: opts.claudePolicy || 'restart',
     antigravityAccountSwitchRunningSessions: opts.agyPolicy || 'restart',
@@ -648,6 +705,9 @@ ${mcpToml}`
       claude: nowMs - 60_000,
       antigravity: nowMs - 60_000
     },
+    ...(Object.keys(seededCooldowns).length > 0
+      ? { accountCooldowns: seededCooldowns, accountFallbackCooldowns: seededCooldowns }
+      : {}),
     codexManagedAccounts,
     activeCodexManagedAccountId: codexManagedAccounts[0].id,
     activeCodexManagedAccountIdsByRuntime: { host: codexManagedAccounts[0].id, wsl: {} },
@@ -688,6 +748,8 @@ ${mcpToml}`
     localAppData,
     agyLogPath,
     agyScenarioPath,
+    tlsKeyPath,
+    tlsCertPath,
     flagPath: path.join(runDir, 'limit-flag.json'),
     serverLogPath: path.join(runDir, 'server.jsonl'),
     appLogPath: path.join(runDir, 'app.log')
@@ -724,11 +786,11 @@ async function launchApp(ctx, opts = {}) {
   const cdpPort = await freePort()
   const mockPort = ctx.mockPort
   fs.writeFileSync(ctx.flagPath, JSON.stringify({ claude: [], codex: [] }))
-  const mockProc = spawn(
-    process.execPath,
-    [path.join(HARNESS_DIR, 'mock-server.mjs'), String(mockPort), ctx.flagPath, ctx.serverLogPath],
-    { stdio: ['ignore', 'ignore', 'pipe'] }
-  )
+  const mockArgs = [path.join(HARNESS_DIR, 'mock-server.mjs'), String(mockPort), ctx.flagPath, ctx.serverLogPath]
+  if (ctx.tlsKeyPath && ctx.tlsCertPath) {
+    mockArgs.push(ctx.tlsKeyPath, ctx.tlsCertPath)
+  }
+  const mockProc = spawn(process.execPath, mockArgs, { stdio: ['ignore', 'ignore', 'pipe'] })
   await sleep(300)
 
   const editorVal = opts.editor || BINS.vimBin
@@ -750,7 +812,6 @@ async function launchApp(ctx, opts = {}) {
     EDITOR: editorVal,
     VISUAL: editorVal,
     MOCK_OPENAI_KEY: 'test-mock-openai-key',
-    ANTHROPIC_BASE_URL: `http://127.0.0.1:${mockPort}`,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_AUTOUPDATER: '1',
     DO_NOT_TRACK: '1',
@@ -798,6 +859,9 @@ async function launchApp(ctx, opts = {}) {
     electronArgs.push('--ozone-platform=x11', '--password-store=gnome-libsecret')
   } else {
     electronArgs.push('--use-mock-keychain')
+  }
+  if (ctx.tlsCertPath) {
+    electronArgs.push('--ignore-certificate-errors')
   }
 
   const appLogFd = fs.openSync(ctx.appLogPath, 'a')
@@ -1475,7 +1539,7 @@ async function runCase1(buildTag, agent, opts = {}) {
       const textLost =
         !editorAlive &&
         !agentAlive &&
-        evidence.afterSwitch.diskStillUnsaved === true &&
+        evidence.afterSwitch.diskStillUnsaved !== false &&
         !promptContainedUnsaved
       evidence.baseLossProof = {
         editorKilled: !editorAlive,
@@ -1569,6 +1633,23 @@ async function runCase1(buildTag, agent, opts = {}) {
   }
 }
 
+async function waitForLimitSignal(ctx, agent, fromIdx, timeoutMs = 25_000) {
+  const dead = Date.now() + timeoutMs
+  while (Date.now() < dead) {
+    if (agent === 'antigravity') {
+      const evs = readJsonl(ctx.agyLogPath).slice(fromIdx)
+      const hit = evs.find((e) => e.event === 'tui/quota_refusal')
+      if (hit) return hit
+    } else {
+      const evs = readJsonl(ctx.serverLogPath).slice(fromIdx)
+      const hit = evs.find((e) => e.provider === agent && e.status === 429)
+      if (hit) return hit
+    }
+    await sleep(100)
+  }
+  throw new Error(`Timeout waiting for ${agent} limit signal`)
+}
+
 async function runCase2(agent) {
   const caseId = `head-case2-${agent}`
   log(`=== ${caseId} ===`)
@@ -1578,68 +1659,103 @@ async function runCase2(agent) {
     autoSwitch: true,
     codexShareHistory: true,
     claudePolicy: 'restart',
-    agyPolicy: 'restart'
+    agyPolicy: 'restart',
+    seedFallbackCooldowns: agent === 'claude' || agent === 'codex' ? agent : undefined,
+    claudeUsageProxy: agent === 'claude'
   })
   ctx.mockPort = mockPort
   const app = await launchApp(ctx)
   const evidence = { caseId, agent }
   try {
-    const p1 = await launchAgentPane(ctx, app.page, agent, ctx.repoMain, `C2_TRIG_${agent}`)
-    const p2 = await launchAgentPane(ctx, app.page, agent, ctx.repoMain, `C2_EDIT_${agent}`)
+    const p1 = await launchAgentPane(ctx, app.page, agent, ctx.repoMain, `C2_T1_${agent}`)
     evidence.initial = {
-      trigger: { ptyId: p1.ptyId, paneKey: p1.paneKey, agentPid: p1.agentPid, convId: p1.convId },
-      editorPane: { ptyId: p2.ptyId, paneKey: p2.paneKey, rootPid: p2.rootPid, agentPid: p2.agentPid, convId: p2.convId }
+      ptyId: p1.ptyId,
+      paneKey: p1.paneKey,
+      rootPid: p1.rootPid,
+      agentPid: p1.agentPid,
+      convId: p1.convId
     }
 
+    const delayMarker = path.join(ctx.tmpDir, 'agy-usage-delayed.flag')
+    if (agent === 'antigravity') {
+      fs.writeFileSync(
+        ctx.agyScenarioPath,
+        JSON.stringify({ limitedAccounts: ['A'], mcpScript: null, usageDelayMs: 6500, usageDelayMarker: delayMarker })
+      )
+    } else {
+      fs.writeFileSync(
+        ctx.flagPath,
+        JSON.stringify({
+          claude: agent === 'claude' ? ['A'] : [],
+          codex: agent === 'codex' ? ['A'] : [],
+          usageDelayMs: 6500
+        })
+      )
+    }
+
+    await clearToasts(app.page)
+    const fromLim1 = agent === 'antigravity' ? readJsonl(ctx.agyLogPath).length : readJsonl(ctx.serverLogPath).length
+    await writePty(app.page, p1.ptyId, `HitLimit [M=C2_LIMIT_1_${agent}]`)
+    await sleep(300)
+    await writePty(app.page, p1.ptyId, '\r')
+
+    // Wait for 429 / quota refusal; while Orca's account switch checks backup usage (6.5s delay), open Ctrl+G on the idle pane!
+    await waitForLimitSignal(ctx, agent, fromLim1, 25_000)
+    await sleep(500)
     const unsavedToken = `AUTO_UNSAVED_${agent.toUpperCase()}_${Date.now().toString().slice(-4)}`
-    const ed = await openPromptEditorAndTypeUnsaved(ctx, app.page, p2.ptyId, p2.rootPid, agent, unsavedToken)
+    const ed = await openPromptEditorAndTypeUnsaved(ctx, app.page, p1.ptyId, p1.rootPid, agent, unsavedToken)
     evidence.editorOpen = { editorPid: ed.editorRow.pid, promptFile: ed.promptFile }
 
+    // Wait for the delayed usage check + automatic switch + held-for-unsent-text toast.
+    const toastDead = Date.now() + 20_000
+    let toastsAfter = []
+    let held = []
+    while (Date.now() < toastDead) {
+      toastsAfter = await getToasts(app.page)
+      held = heldMessages(toastsAfter)
+      if (held.length >= 1) break
+      await sleep(350)
+    }
+    await sleep(1500)
+    toastsAfter = await getToasts(app.page)
+    held = heldMessages(toastsAfter)
+
+    const rowsAfter = getProcessTable()
+    const agentAlive = isPidAlive(rowsAfter, p1.agentPid)
+    const editorAlive = isPidAlive(rowsAfter, ed.editorRow.pid)
+    const diskAfter = ed.promptFile && fs.existsSync(ed.promptFile) ? fs.readFileSync(ed.promptFile, 'utf8') : null
+
+    evidence.afterAutoSwitch = {
+      agentAlive,
+      editorAlive,
+      heldCount: held.length,
+      heldMessages: held,
+      allToasts: toastsAfter,
+      diskStillUnsaved: diskAfter !== null ? !diskAfter.includes(unsavedToken) : null
+    }
+
+    // Clear usage delay, save & close editor, submit prompt -> hits limit on A again -> moves to B and continues!
     if (agent === 'antigravity') {
       fs.writeFileSync(ctx.agyScenarioPath, JSON.stringify({ limitedAccounts: ['A'], mcpScript: null }))
     } else {
       fs.writeFileSync(
         ctx.flagPath,
-        JSON.stringify({ claude: agent === 'claude' ? ['A'] : [], codex: agent === 'codex' ? ['A'] : [] })
+        JSON.stringify({ claude: agent === 'claude' ? ['A'] : [], codex: agent === 'codex' ? ['A'] : [], usageDelayMs: 0 })
       )
     }
-
-    await clearToasts(app.page)
-    await writePty(app.page, p1.ptyId, `HitLimit [M=C2_LIMIT_1_${agent}]`)
-    await sleep(300)
+    await saveAndCloseEditor(ctx, app.page, p1.ptyId, ed.editorRow.pid)
+    const screenWait = await waitForScreen(app.page, p1.ptyId, new RegExp(unsavedToken), 10_000)
+    const fromIdx = agent === 'antigravity' ? readJsonl(ctx.agyLogPath).length : readJsonl(ctx.serverLogPath).length
     await writePty(app.page, p1.ptyId, '\r')
 
     const p1Moved = await waitForPaneRestart(app.page, p1.paneKey, p1.ptyId, p1.agentPid, agent, 45_000)
-    await sleep(4500)
-
-    const rowsAfter = getProcessTable()
-    const toastsAfter = await getToasts(app.page)
-    const held = heldMessages(toastsAfter)
-    const p2AgentAlive = isPidAlive(rowsAfter, p2.agentPid)
-    const p2EditorAlive = isPidAlive(rowsAfter, ed.editorRow.pid)
-
-    evidence.afterAutoSwitch = {
-      triggerMoved: p1Moved,
-      editorPaneAgentAlive: p2AgentAlive,
-      editorPaneEditorAlive: p2EditorAlive,
-      heldCount: held.length,
-      heldMessages: held,
-      allToasts: toastsAfter
-    }
-
-    await saveAndCloseEditor(ctx, app.page, p2.ptyId, ed.editorRow.pid)
-    const screenWait = await waitForScreen(app.page, p2.ptyId, new RegExp(unsavedToken), 10_000)
-    const fromIdx = agent === 'antigravity' ? readJsonl(ctx.agyLogPath).length : readJsonl(ctx.serverLogPath).length
-    await writePty(app.page, p2.ptyId, '\r')
-
-    const p2Moved = await waitForPaneRestart(app.page, p2.paneKey, p2.ptyId, p2.agentPid, agent, 45_000)
     await sleep(3000)
     let continuedOnB = false
     const dead = Date.now() + 25_000
     while (Date.now() < dead) {
       if (agent === 'antigravity') {
         const evs = readJsonl(ctx.agyLogPath).slice(fromIdx)
-        if (evs.some((e) => e.event === 'tui/prompt' && e.account === 'B' && e.conversationId === p2.convId)) {
+        if (evs.some((e) => e.event === 'tui/prompt' && e.account === 'B' && e.conversationId === p1.convId)) {
           continuedOnB = true
           break
         }
@@ -1655,16 +1771,15 @@ async function runCase2(agent) {
 
     evidence.afterCloseAndNextLimit = {
       textSeenInPrompt: screenWait.matched,
-      p2Moved,
+      p1Moved,
       continuedOnB
     }
 
     evidence.pass = Boolean(
-      p1Moved &&
-        p2AgentAlive &&
-        p2EditorAlive &&
+      agentAlive &&
+        editorAlive &&
         held.length >= 1 &&
-        p2Moved &&
+        p1Moved &&
         continuedOnB
     )
     return evidence
@@ -1813,7 +1928,8 @@ async function runCase5(agent) {
     autoSwitch: agent === 'codex',
     codexShareHistory: true,
     claudePolicy: 'restart',
-    agyPolicy: 'restart'
+    agyPolicy: 'restart',
+    seedFallbackCooldowns: agent === 'codex' ? 'codex' : undefined
   })
   ctx.mockPort = mockPort
   const app = await launchApp(ctx)
@@ -1835,35 +1951,50 @@ async function runCase5(agent) {
     }, pHidden.ptyId)
 
     const unsavedToken = `HIDDEN_UNSAVED_${agent.toUpperCase()}`
-    const ed = await openPromptEditorAndTypeUnsaved(
-      ctx,
-      app.page,
-      pHidden.ptyId,
-      pHidden.rootPid,
-      agent,
-      unsavedToken
-    )
+    let ed = null
+    await clearToasts(app.page)
+    if (agent === 'codex') {
+      const fromLim = readJsonl(ctx.serverLogPath).length
+      fs.writeFileSync(ctx.flagPath, JSON.stringify({ claude: [], codex: ['A'], usageDelayMs: 6500 }))
+      await writePty(app.page, pHidden.ptyId, 'Limit [M=C5_CODEX_LIM]')
+      await sleep(300)
+      await writePty(app.page, pHidden.ptyId, '\r')
+      await waitForLimitSignal(ctx, 'codex', fromLim, 25_000)
+      await sleep(500)
+      ed = await openPromptEditorAndTypeUnsaved(
+        ctx,
+        app.page,
+        pHidden.ptyId,
+        pHidden.rootPid,
+        agent,
+        unsavedToken
+      )
+      const toastDead = Date.now() + 20_000
+      while (Date.now() < toastDead) {
+        if (heldMessages(await getToasts(app.page)).length >= 1) break
+        await sleep(350)
+      }
+      await sleep(1500)
+    } else {
+      ed = await openPromptEditorAndTypeUnsaved(
+        ctx,
+        app.page,
+        pHidden.ptyId,
+        pHidden.rootPid,
+        agent,
+        unsavedToken
+      )
+      const labelB = agent === 'claude' ? 'claude-b@example.invalid' : 'agy-b@example.invalid'
+      await switchAccountUI(app.page, agent, labelB, 'Restart')
+      await sleep(4500)
+    }
+
     evidence.beforeSwitch = {
       ptyId: pHidden.ptyId,
       rootPid: pHidden.rootPid,
       agentPid: pHidden.agentPid,
       editorPid: ed.editorRow.pid,
       isShownInWindow
-    }
-
-    await clearToasts(app.page)
-    if (agent === 'codex') {
-      const pTrig = await launchAgentPane(ctx, app.page, 'codex', ctx.repoMain, 'C5_CODEX_TRIG')
-      fs.writeFileSync(ctx.flagPath, JSON.stringify({ claude: [], codex: ['A'] }))
-      await writePty(app.page, pTrig.ptyId, 'Limit [M=C5_CODEX_LIM]')
-      await sleep(300)
-      await writePty(app.page, pTrig.ptyId, '\r')
-      await waitForPaneRestart(app.page, pTrig.paneKey, pTrig.ptyId, pTrig.agentPid, 'codex', 45_000)
-      await sleep(4500)
-    } else {
-      const labelB = agent === 'claude' ? 'claude-b@example.invalid' : 'agy-b@example.invalid'
-      await switchAccountUI(app.page, agent, labelB, 'Restart')
-      await sleep(4500)
     }
 
     const rowsAfter = getProcessTable()

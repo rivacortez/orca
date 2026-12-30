@@ -112,9 +112,11 @@ $claudeCsPath = Join-Path $BinDir 'claude-wrapper.cs'
 Set-Content -Path $agyCsPath -Value $agyCs -Encoding UTF8
 Set-Content -Path $claudeCsPath -Value $claudeCs -Encoding UTF8
 
-& $csc /nologo /optimize+ /out:(Join-Path $BinDir 'agy.exe') $agyCsPath
+$agyOut = Join-Path $BinDir 'agy.exe'
+$claudeOut = Join-Path $BinDir 'claude.exe'
+& $csc /nologo /optimize+ "/out:$agyOut" $agyCsPath
 if ($LASTEXITCODE -ne 0) { throw "Failed to compile agy.exe" }
-& $csc /nologo /optimize+ /out:(Join-Path $BinDir 'claude.exe') $claudeCsPath
+& $csc /nologo /optimize+ "/out:$claudeOut" $claudeCsPath
 if ($LASTEXITCODE -ne 0) { throw "Failed to compile claude.exe" }
 
 # Create cmd wrapper for vim (exercises cmd /c editor path on Windows).

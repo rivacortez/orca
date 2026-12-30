@@ -1,15 +1,22 @@
 #!/usr/bin/env node
 // Local loopback mock server for terminal editor verification.
 import http from 'node:http'
+import tls from 'node:tls'
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 
-const [portArg, flagPath, logPath] = process.argv.slice(2)
+const [portArg, flagPath, logPath, tlsKeyPath, tlsCertPath] = process.argv.slice(2)
 if (!portArg || !flagPath || !logPath) {
-  console.error('Usage: node mock-server.mjs <port> <flagPath> <logPath>')
+  console.error('Usage: node mock-server.mjs <port> <flagPath> <logPath> [tlsKey] [tlsCert]')
   process.exit(2)
 }
 const port = Number(portArg)
 const BASE_RESET_AT = Math.floor(Date.now() / 1000) + 3600
+const sawLimit429 = { claude: false, codex: false }
+const delayedUsageOnce = { claude: false, codex: false }
+const tlsCreds =
+  tlsKeyPath && tlsCertPath && existsSync(tlsKeyPath) && existsSync(tlsCertPath)
+    ? { key: readFileSync(tlsKeyPath), cert: readFileSync(tlsCertPath) }
+    : null
 
 function logEntry(entry) {
   appendFileSync(logPath, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`)
@@ -79,15 +86,16 @@ function classifyTag(raw) {
 }
 
 function readFlags() {
-  if (!flagPath || !existsSync(flagPath)) return { claude: [], codex: [] }
+  if (!flagPath || !existsSync(flagPath)) return { claude: [], codex: [], usageDelayMs: 0 }
   try {
     const parsed = JSON.parse(readFileSync(flagPath, 'utf8'))
     return {
       claude: Array.isArray(parsed.claude) ? parsed.claude.map((x) => String(x).toUpperCase()) : [],
-      codex: Array.isArray(parsed.codex) ? parsed.codex.map((x) => String(x).toUpperCase()) : []
+      codex: Array.isArray(parsed.codex) ? parsed.codex.map((x) => String(x).toUpperCase()) : [],
+      usageDelayMs: Number(parsed.usageDelayMs || 0)
     }
   } catch {
-    return { claude: [], codex: [] }
+    return { claude: [], codex: [], usageDelayMs: 0 }
   }
 }
 
@@ -362,6 +370,7 @@ const server = http.createServer((req, res) => {
       const lastUser = allUsers.length > 0 ? allUsers[allUsers.length - 1] : ''
       const shouldLimit = flags.claude.includes(account)
       if (shouldLimit) {
+        sawLimit429.claude = true
         logEntry({
           provider: 'claude',
           method: req.method,
@@ -389,7 +398,7 @@ const server = http.createServer((req, res) => {
             type: 'error',
             error: {
               type: 'rate_limit_error',
-              message: `Claude AI usage limit reached|${resetAt}`
+              message: "This request would exceed your account's rate limit."
             }
           })
         )
@@ -433,6 +442,7 @@ const server = http.createServer((req, res) => {
       const shouldLimit = flags.codex.includes(account)
       const codexHome = req.headers['x-test-codex-home'] || null
       if (shouldLimit) {
+        sawLimit429.codex = true
         logEntry({
           provider: 'codex',
           method: req.method,
@@ -484,38 +494,49 @@ const server = http.createServer((req, res) => {
 
     if (req.method === 'GET' && (urlPath.includes('/wham/usage') || urlPath.endsWith('/usage'))) {
       const isClaude = urlPath.includes('/api/oauth/usage')
+      const provider = isClaude ? 'claude' : 'codex'
       const shouldLimit = isClaude ? flags.claude.includes(account) : flags.codex.includes(account)
       const usageResetAt = shouldLimit ? resetAt : resetAt + 18000
-      if (isClaude) {
+      const respondUsage = () => {
+        logEntry({ provider, method: 'GET', url: urlPath, account, status: 200, limited: shouldLimit })
+        if (isClaude) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              five_hour: { utilization: shouldLimit ? 100 : 5, resets_at: new Date(usageResetAt * 1000).toISOString() },
+              seven_day: { utilization: 5, resets_at: new Date((usageResetAt + 86400) * 1000).toISOString() }
+            })
+          )
+          return
+        }
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(
           JSON.stringify({
-            five_hour: { utilization: shouldLimit ? 100 : 5, resets_at: new Date(usageResetAt * 1000).toISOString() },
-            seven_day: { utilization: 5, resets_at: new Date((usageResetAt + 86400) * 1000).toISOString() }
+            plan_type: 'plus',
+            rate_limit: {
+              primary_window: {
+                used_percent: shouldLimit ? 100 : 5,
+                limit_window_seconds: 18000,
+                reset_at: usageResetAt,
+                reset_after_seconds: Math.max(1, usageResetAt - Math.floor(Date.now() / 1000))
+              },
+              secondary_window: {
+                used_percent: 5,
+                limit_window_seconds: 604800,
+                reset_at: usageResetAt + 86400,
+                reset_after_seconds: 86400
+              }
+            }
           })
         )
+      }
+      if (flags.usageDelayMs > 0 && sawLimit429[provider] && !delayedUsageOnce[provider] && !shouldLimit) {
+        delayedUsageOnce[provider] = true
+        logEntry({ provider, event: 'usage_delay_start', account, delayMs: flags.usageDelayMs })
+        setTimeout(respondUsage, Math.min(flags.usageDelayMs, 15_000))
         return
       }
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(
-        JSON.stringify({
-          plan_type: 'plus',
-          rate_limit: {
-            primary_window: {
-              used_percent: shouldLimit ? 100 : 5,
-              limit_window_seconds: 18000,
-              reset_at: usageResetAt,
-              reset_after_seconds: Math.max(1, usageResetAt - Math.floor(Date.now() / 1000))
-            },
-            secondary_window: {
-              used_percent: 5,
-              limit_window_seconds: 604800,
-              reset_at: usageResetAt + 86400,
-              reset_after_seconds: 86400
-            }
-          }
-        })
-      )
+      respondUsage()
       return
     }
 
@@ -555,6 +576,71 @@ const server = http.createServer((req, res) => {
   })
 })
 
+server.on('connect', (req, clientSocket, head) => {
+  if (!tlsCreds) {
+    clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+    clientSocket.end()
+    return
+  }
+  clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+  const tlsSock = new tls.TLSSocket(clientSocket, {
+    isServer: true,
+    key: tlsCreds.key,
+    cert: tlsCreds.cert
+  })
+  if (head && head.length) tlsSock.unshift(head)
+  let buf = ''
+  let handled = false
+  tlsSock.on('data', (chunk) => {
+    if (handled) return
+    buf += chunk.toString('utf8')
+    const idx = buf.indexOf('\r\n\r\n')
+    if (idx === -1) return
+    handled = true
+    const lines = buf.slice(0, idx).split('\r\n')
+    const reqLine = lines[0] || ''
+    const parts = reqLine.split(' ')
+    const urlPath = (parts[1] || '/').split('?')[0]
+    const hdrs = {}
+    for (let i = 1; i < lines.length; i++) {
+      const c = lines[i].indexOf(':')
+      if (c > 0) hdrs[lines[i].slice(0, c).trim().toLowerCase()] = lines[i].slice(c + 1).trim()
+    }
+    const account = identifyAccount({ headers: hdrs })
+    const flags = readFlags()
+    const shouldLimit = flags.claude.includes(account)
+    const usageResetAt = shouldLimit ? BASE_RESET_AT : BASE_RESET_AT + 18000
+    const sendReply = () => {
+      logEntry({ provider: 'claude', method: 'GET', url: urlPath, account, status: 200, limited: shouldLimit, viaConnect: true })
+      const payload = JSON.stringify({
+        five_hour: { utilization: shouldLimit ? 100 : 5, resets_at: new Date(usageResetAt * 1000).toISOString() },
+        seven_day: { utilization: 5, resets_at: new Date((usageResetAt + 86400) * 1000).toISOString() }
+      })
+      const httpResp =
+        `HTTP/1.1 200 OK\r\n` +
+        `Content-Type: application/json\r\n` +
+        `Content-Length: ${Buffer.byteLength(payload)}\r\n` +
+        `Connection: close\r\n\r\n` +
+        payload
+      try {
+        tlsSock.end(httpResp)
+      } catch {}
+    }
+    if (flags.usageDelayMs > 0 && sawLimit429.claude && !delayedUsageOnce.claude && !shouldLimit) {
+      delayedUsageOnce.claude = true
+      logEntry({ provider: 'claude', event: 'usage_delay_start', account, delayMs: flags.usageDelayMs, viaConnect: true })
+      setTimeout(sendReply, Math.min(flags.usageDelayMs, 15_000))
+      return
+    }
+    sendReply()
+  })
+  tlsSock.on('error', () => {
+    try {
+      clientSocket.destroy()
+    } catch {}
+  })
+})
+
 server.listen(port, '127.0.0.1', () => {
-  logEntry({ event: 'listening', port })
+  logEntry({ event: 'listening', port, tlsEnabled: Boolean(tlsCreds) })
 })

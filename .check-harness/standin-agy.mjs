@@ -106,6 +106,14 @@ if (argv.includes('--version') || argv.includes('-v')) {
 if (argv.includes('usage')) {
   const acct = readAccount()
   const sc = readScenario()
+  const delayMs = Number(sc.usageDelayMs || 0)
+  const delayMarker = sc.usageDelayMarker
+  if (delayMs > 0 && delayMarker && !fs.existsSync(delayMarker)) {
+    try {
+      fs.writeFileSync(delayMarker, String(Date.now()))
+    } catch {}
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(delayMs, 15_000))
+  }
   const limited = Array.isArray(sc.limitedAccounts) && sc.limitedAccounts.includes(acct.tag)
   const rem = limited ? 0 : 0.9
   const resetIso = new Date(Date.now() + 4 * 3600_000).toISOString()
@@ -233,7 +241,10 @@ function drawComposer(prefill = '') {
   process.stdout.write(
     `\r\nAntigravity CLI 1.6.6 (Account ${acct.tag}, ${currentModel})\r\n` +
       `────────────────────────────────────────\r\n` +
-      `> ${prefill}`
+      `> ${prefill}\r\n` +
+      `────────────────────────────────────────\r\n` +
+      `? for shortcuts` +
+      `\x1b[2A\r\x1b[${2 + prefill.length}C`
   )
 }
 
@@ -402,7 +413,7 @@ process.stdin.on('data', (chunk) => {
     if (ch === '\r' || ch === '\n') {
       const toSend = draft
       draft = ''
-      process.stdout.write('\r\n')
+      process.stdout.write('\x1b[2B\r\n')
       runTurn(toSend)
       continue
     }
