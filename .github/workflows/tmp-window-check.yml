@@ -17,39 +17,14 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
-      - run: git config --global checkout.workers 0 && git config --global core.autocrlf false
       - uses: actions/checkout@v6
-        with: { persist-credentials: false }
-      - run: cp -r .github/app-check "$RUNNER_TEMP/app-check"
-      - uses: actions/checkout@v6
-        with: { ref: '${{ env.APP_COMMIT }}', persist-credentials: false }
-      - uses: ./.github/actions/install-node-dependencies
         with:
-          restore-xterm-build: 'true'
-          native-runtime: electron
-          persist-native-cache: 'false'
-      - if: env.BUILD_RUN == ''
-        run: pnpm run build:cli && pnpm run build:electron-vite
-      - run: npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/agents" @anthropic-ai/claude-code@2.1.354 @openai/codex@0.177.3
-      - name: Build hook
-        if: runner.os == 'Windows'
+          persist-credentials: false
+          sparse-checkout: |
+            .github/app-check
+            src/main/codex/history/shared-store
+      - shell: pwsh
         run: |
-          node config/scripts/native-build/windows/build-windows-agent-hook.mjs
-          mkdir -p node_modules/electron/dist/resources/bin && cp native/windows-agent-hook/.build/orca-agent-hook.exe node_modules/electron/dist/resources/bin/
-      - name: Close the network and block the credential store
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Add-Content native/windows-security/index.js "`nfor (const n of ['readGenericCredential','writeGenericCredential','compareAndWriteGenericCredential']) module.exports[n] = () => { require('node:fs').appendFileSync(process.env.QA_CREDENTIAL_LOG, n + '\n'); throw new Error('blocked for this check') }"
-          Set-NetFirewallProfile -All -Enabled True
-          $programs = @((Get-Command node).Source, "$PWD\node_modules\electron\dist\electron.exe", "$env:RUNNER_TEMP\out\limits\bin\claude.exe", "$env:RUNNER_TEMP\out\names\bin\claude.exe")
-          $programs += Get-ChildItem "$env:RUNNER_TEMP\agents" -Recurse -Filter *.exe | ForEach-Object FullName
-          $programs += Get-ChildItem 'C:\Program Files (x86)\Microsoft\Edge\Application','C:\Program Files\Google\Chrome\Application','C:\Program Files\Mozilla Firefox' -Filter *.exe -ErrorAction SilentlyContinue | ForEach-Object FullName
-          $programs += "$PWD\node_modules\electron\dist\resources\bin\orca-agent-hook.exe"
-          foreach ($p in $programs) { New-NetFirewallRule -DisplayName "app check" -Direction Outbound -Action Block -Program $p -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','2000::/3' | Out-Null }
-          "$($programs.Count) programs may only reach this machine"
+          foreach ($p in @((Get-Command node).Source,"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe")) { New-NetFirewallRule -DisplayName "check" -Direction Outbound -Action Block -Program $p -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','2000::/3' | Out-Null }
       - run: |
-          for CASE in fresh inherited; do
-            export CASE
-            node "$RUNNER_TEMP/app-check/cross.mjs" limits || echo "case held"
-          done
+          sed 's/(n: number): string/(n)/' src/main/codex/history/shared-store/codex-thread-lock-probe-scripts.ts > .github/app-check/probe.mjs && node .github/app-check/observe.mjs
