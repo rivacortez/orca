@@ -18,7 +18,7 @@ process.env.WT = WT
 const { APP_COMMIT } = process.env
 const RUN = path.join(OUT, suite,process.env.CASE)
 // Each start gets its own debug port: Windows frees the old one late.
-let PORT = suite === 'limits' ? 9500 : 9520
+let PORT = {old:9500,cmd:9550,standard:9600}[process.env.CASE]
 const [MOCK, SINK] = [PORT + 1, PORT + 2]
 fs.mkdirSync(RUN, { recursive: true })
 const HOME = mac ? os.homedir() : path.join(RUN, 'home')
@@ -255,7 +255,7 @@ const up = async () => {
   ])
   const out = fs.openSync(path.join(RUN, `app${n}.log`), 'w')
   app = spawn(c, a, { cwd: WT, env, stdio: ['ignore', out, out] })
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 45; i++) {
     if (app.exitCode !== null) throw new Error(`app ended with ${app.exitCode}`)
     if (
       await fetch(`http://127.0.0.1:${PORT}/json/version`, {

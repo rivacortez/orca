@@ -38,6 +38,19 @@ jobs:
           sed -i '/const fresh = (await controller.confirm/a\  console.warn("QA fresh",fresh)' session-lifecycle/projection/agent-pane-foreground-read.ts
           sed -i '/const typed = agentDraft/a\  console.warn("QA composer",JSON.stringify([agent,typed,context?.beforeCursor,context?.afterCursor,context?.afterCursorPlaceholderStyle,context?.rawAfterCursor,context?.cursorHidden,detectTerminalComposerDraft(context)?.text]))' terminal/input/agent-composer-unsent-text.ts
           sed -i '/const refuse = (reason: Refusal)/a\        console.warn("QA refusal",reason)' session-lifecycle/projection/automatic-pane-move.ts
+          cd ..
+          sed -i 's/^  } catch {$/  } catch (err) { console.warn("QA prep-error",String(err?.message).slice(0,95),err?.stack?.split("\\n").slice(1,5).map(x=>x.trim().split(" (")[0]).join(" "))/; /const initialRefusal = checkBeforeStop()/a\  console.warn("QA before",initialRefusal,args.useCodexAccountPrep,Boolean(providerSession?.transcriptPath))
+          /const resolved = prepared ? await prepared.preparation : null/a\    console.warn("QA resolved",resolved?.outcome,stopStarted)
+          /throw new Error(CODEX_WINDOWS_RESTART_KEPT_RUNNING)/i\    console.warn("QA kept",Boolean(providerSession?.transcriptPath),Boolean(args.command))
+          ' pty/host-env/codex-restart-runtime.ts
+          sed -i '348i\          console.warn("QA probe",originalDirs.length,threadIds.length,preStopAnswer)
+          /throw new Error(CODEX_/i\        console.warn("QA resume guard",new Error().stack?.split("\\n")[1]?.split(":").slice(-2).join(":"))
+          /const rollout = parseCodexRolloutThreadId/a\      console.warn("QA rollout",Boolean(rollout),rollout?.threadId === args.providerSession.id.toLowerCase())
+          /const posixRestart =/a\        console.warn("QA verified",Boolean(args.accountRestart))
+          ' codex/history/resume/codex-session-resume-launch-preparation.ts
+          sed -i '/const stop = await stopAgentPaneWithOptionalCodexAccountPrep/i\        console.warn("QA preparing")
+          /releaseRestart = stop.release/a\        console.warn("QA stopped",stop.ok,stop.stopped,stop.refusal)
+          ' runtime/session-lifecycle/in-place-pane-restarts.ts
       - if: env.BUILD_RUN == ''
         run: pnpm run build:cli && pnpm run build:electron-vite
       - run: npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/agents" @anthropic-ai/claude-code@2.1.354 @openai/codex@0.177.3
@@ -60,7 +73,7 @@ jobs:
           foreach ($p in $programs) { New-NetFirewallRule -DisplayName "app check" -Direction Outbound -Action Block -Program $p -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','2000::/3' | Out-Null }
           "$($programs.Count) programs may only reach this machine"
       - run: |
-          for CASE in standard cmd old; do
+          for CASE in old cmd standard; do
             export CASE
             node "$RUNNER_TEMP/app-check/cross.mjs" limits || echo "case held"
           done
