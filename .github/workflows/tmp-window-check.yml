@@ -16,67 +16,13 @@ jobs:
   check:
     runs-on: windows-2025
     timeout-minutes: 30
-    steps:
-      - run: git config --global checkout.workers 0 && git config --global core.autocrlf false
       - uses: actions/checkout@v6
-        with: { persist-credentials: false }
-      - run: cp -r .github/app-check "$RUNNER_TEMP/app-check"
-      - uses: actions/checkout@v6
-        with: { ref: '${{ env.APP_COMMIT }}', persist-credentials: false }
-      - uses: ./.github/actions/install-node-dependencies
         with:
-          restore-xterm-build: 'true'
-          native-runtime: electron
-          persist-native-cache: 'false'
-      - name: Record refusal codes
+          persist-credentials: false
+          sparse-checkout: |
+            .github/app-check
+            src/main/codex/history/shared-store
+      - shell: pwsh
         run: |
-          cd src/main/runtime
-          sed -i '/const failure = row.mainAgent?.failure/a\  console.warn("QA failure",failure?.error)' terminal/recovery/terminal-usage-limit-detect.ts
-          sed -i '/if (!moveResult.moved) {/a\    console.warn("QA move",moveResult.reason,hold)' terminal/recovery/terminal-usage-limit-onward.ts
-          sed -i '/const { reason: _telemetry/i\  console.warn("QA join",outcome.outcome,outcome.reason)' terminal/recovery/terminal-usage-limit-join.ts
-          sed -i '/const named = recognizeAgentProcess/a\  console.warn("QA cached",name,named)' session-lifecycle/projection/agent-pane-foreground-read.ts
-          sed -i '/const fresh = (await controller.confirm/a\  console.warn("QA fresh",fresh)' session-lifecycle/projection/agent-pane-foreground-read.ts
-          sed -i '/const typed = agentDraft/a\  console.warn("QA composer",JSON.stringify([agent,typed,context?.beforeCursor,context?.afterCursor,context?.afterCursorPlaceholderStyle,context?.rawAfterCursor,context?.cursorHidden,detectTerminalComposerDraft(context)?.text]))' terminal/input/agent-composer-unsent-text.ts
-          sed -i '/const refuse = (reason: Refusal)/a\        console.warn("QA refusal",reason)' session-lifecycle/projection/automatic-pane-move.ts
-          cd ..
-          sed -i 's/^  } catch {$/  } catch (err) { console.warn("QA prep-error",String(err?.message).slice(0,95),err?.stack?.split("\\n").slice(1,5).map(x=>x.trim().split(" (")[0]).join(" "))/; /const initialRefusal = checkBeforeStop()/a\  console.warn("QA before",initialRefusal,args.useCodexAccountPrep,Boolean(providerSession?.transcriptPath))
-          /const resolved = prepared ? await prepared.preparation : null/a\    console.warn("QA resolved",resolved?.outcome,stopStarted)
-          /throw new Error(CODEX_WINDOWS_RESTART_KEPT_RUNNING)/i\    console.warn("QA kept",Boolean(providerSession?.transcriptPath),Boolean(args.command))
-          ' pty/host-env/codex-restart-runtime.ts
-          sed -i '348i\          console.warn("QA probe",originalDirs.length,threadIds.length,preStopAnswer)
-          /throw new Error(CODEX_/i\        console.warn("QA resume guard",new Error().stack?.split("\\n")[1]?.split(":").slice(-2).join(":"))
-          /const rollout = parseCodexRolloutThreadId/a\      console.warn("QA rollout",Boolean(rollout),rollout?.threadId === args.providerSession.id.toLowerCase())
-          /const posixRestart =/a\        console.warn("QA verified",Boolean(args.accountRestart))
-          ' codex/history/resume/codex-session-resume-launch-preparation.ts
-          sed -i '/const stop = await stopAgentPaneWithOptionalCodexAccountPrep/i\        console.warn("QA preparing")
-          /releaseRestart = stop.release/a\        console.warn("QA stopped",stop.ok,stop.stopped,stop.refusal)
-          ' runtime/session-lifecycle/in-place-pane-restarts.ts
-          sed -i '113i\    console.warn("QA spawn-error",error?.code,error?.name)
-          /child.stderr.resume()/i\  child.stderr.on("data", b=>console.warn("QA probe-stderr",b.toString().replaceAll(/\\s+/g," ").slice(0,165)))\n  child.on("close", c=>console.warn("QA exit",c,spec.env?.ORCA_CODEX_HOLD))\n  child.on("error", e=>console.warn("QA child-error",e.code))
-          /const text = String(line.value).trim()/a\      console.warn("QA stdout",text.slice(0,60))
-          ' codex/history/shared-store/codex-thread-writer-locks.ts
-      - if: env.BUILD_RUN == ''
-        run: pnpm run build:cli && pnpm run build:electron-vite
-      - run: npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/agents" @anthropic-ai/claude-code@2.1.354 @openai/codex@0.177.3
-      - name: Build hook
-        if: runner.os == 'Windows'
-        run: |
-          node config/scripts/native-build/windows/build-windows-agent-hook.mjs
-          mkdir -p node_modules/electron/dist/resources/bin && cp native/windows-agent-hook/.build/orca-agent-hook.exe node_modules/electron/dist/resources/bin/
-      - name: Close the network and block the credential store
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Add-Content native/windows-security/index.js "`nfor (const n of ['readGenericCredential','writeGenericCredential','compareAndWriteGenericCredential']) module.exports[n] = () => { require('node:fs').appendFileSync(process.env.QA_CREDENTIAL_LOG, n + '\n'); throw new Error('blocked for this check') }"
-          Set-NetFirewallProfile -All -Enabled True
-          $programs = @((Get-Command node).Source, "$PWD\node_modules\electron\dist\electron.exe", "$env:RUNNER_TEMP\out\limits\bin\claude.exe", "$env:RUNNER_TEMP\out\names\bin\claude.exe")
-          $programs += Get-ChildItem "$env:RUNNER_TEMP\agents" -Recurse -Filter *.exe | ForEach-Object FullName
-          $programs += Get-ChildItem 'C:\Program Files (x86)\Microsoft\Edge\Application','C:\Program Files\Google\Chrome\Application','C:\Program Files\Mozilla Firefox' -Filter *.exe -ErrorAction SilentlyContinue | ForEach-Object FullName
-          $programs += "$PWD\node_modules\electron\dist\resources\bin\orca-agent-hook.exe"
-          foreach ($p in $programs) { New-NetFirewallRule -DisplayName "app check" -Direction Outbound -Action Block -Program $p -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','2000::/3' | Out-Null }
-          "$($programs.Count) programs may only reach this machine"
-      - run: |
-          for CASE in standard clean plain; do
-            export CASE
-            node "$RUNNER_TEMP/app-check/cross.mjs" limits || echo "case held"
-          done
+          foreach ($p in @((Get-Command node).Source,"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe")) { New-NetFirewallRule -DisplayName "check" -Direction Outbound -Action Block -Program $p -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','2000::/3' | Out-Null }
+      - run: node .github/app-check/observe.mjs
